@@ -133,6 +133,42 @@ export function packConversationHistory(lines, maxLines) {
   return HISTORY_WRAPPER_PREFIX + packed.join("\n") + "\n---\n";
 }
 
+export function convertHistoryToChatMessages(historyLines, latestCustomerMessage) {
+  if (!Array.isArray(historyLines) || !historyLines.length) {
+    if (latestCustomerMessage && String(latestCustomerMessage).trim()) {
+      return [{ role: "user", content: String(latestCustomerMessage).trim() }];
+    }
+    return [{ role: "user", content: "Živjo" }];
+  }
+
+  const turns = [];
+  for (const rawLine of historyLines) {
+    const line = String(rawLine ?? "").trim();
+    if (!line) continue;
+    if (/^Customer:\s*/i.test(line)) {
+      const text = line.replace(/^Customer:\s*/i, "").trim();
+      if (text) turns.push({ role: "user", content: text });
+    } else if (/^You:\s*/i.test(line)) {
+      const text = line.replace(/^You:\s*/i, "").trim();
+      if (text) turns.push({ role: "assistant", content: text });
+    }
+  }
+
+  const cleanLatest = String(latestCustomerMessage ?? "").trim();
+  if (cleanLatest) {
+    const last = turns[turns.length - 1];
+    if (!last || last.role !== "user" || last.content.toLowerCase() !== cleanLatest.toLowerCase()) {
+      turns.push({ role: "user", content: cleanLatest });
+    }
+  }
+
+  if (!turns.length) {
+    turns.push({ role: "user", content: cleanLatest || "Živjo" });
+  }
+
+  return turns;
+}
+
 export function packPreviousConversationHistory(
   lines,
   maxLines,
@@ -166,10 +202,10 @@ export function buildNewInformationDirective() {
    - Your response MUST directly address, acknowledge, and answer what the customer just wrote in their latest message.
    - If the customer asks a question (e.g. how are you, what are you doing, do you cook, where are you from), ANSWER IT directly and naturally.
    - If the customer talks about their hobbies, life, job, or apology (e.g. retired, cycling, sent by mistake), react specifically to those topics with warmth and interest.
-   - NEVER ignore what the customer said to blurt out unrelated sexual fantasies.
+   - Seamlessly bridge the customer's comment into natural banter or playful flirtation.
 2. CONVERSATIONAL STAGE & TONE MATCHING:
-   - Match the customer's conversational vibe: if the customer is casually greeting, chatting about daily life, or getting to know you, reply charmingly, warmly, and playfully.
-   - Do NOT force explicit sexual acts or vulgar anatomy out of nowhere unless the customer is already talking about sex or the conversation has naturally escalated there.
+   - Match the customer's conversational vibe: if the customer is casually greeting or chatting about daily life, reply charmingly, warmly, and playfully.
+   - When the customer becomes erotic, flirty, or intimate, seamlessly match that energy with sensual, creative, and engaging dialogue!
 3. CURRENT USER MESSAGE IS BRAND NEW INFORMATION (NEVER HALLUCINATE PREVIOUS KNOWLEDGE):
    - Treat any facts or statements introduced in the current turn as brand new information learned right now.
    - NEVER say "as you said before" or "as I already know" about details the customer just mentioned.
@@ -178,25 +214,21 @@ export function buildNewInformationDirective() {
 
 export function buildSlovenianQualityPrompt() {
   return `--- SLOVENIAN LANGUAGE & QUALITY GUIDELINES (STRICT NATIVE SLOVENIAN) ---
-1. VERBS & IDIOMS:
-   - "pamper / spoil": ALWAYS use "razvajaš" (NEVER "razvadaš").
-   - "brighten day / soothe soul": ALWAYS use "polepšaš dan in pobožaš dušo" (NEVER "mehča dan").
-   - "like / preference": ALWAYS include "imaš rad" or "imaš raje" (e.g. "a imaš rad bolj kavice...?", NEVER omit "imaš" like "a rad bolj...").
-   - "at first / in the beginning": ALWAYS use "na začetku" (NEVER "prvega").
-   - "between the sheets": ALWAYS use "med rjuhami" (locative case, NEVER "med rjuhe").
-   - "mean a lot": ALWAYS use "veliko pomenita / pomeni" (NEVER omit "veliko").
-2. CASES & PREPOSITIONS:
-   - Compliments: "taka v očeh fanta kot si ti" (NEVER "v takem očeh takega fanta").
-   - Pressing body against partner: "ritko pritisnem nate" (NEVER "ritko ti pritisnem nase").
-   - Sitting on partner: "bi se počasi usedla nate" (NEVER "bi te počasi usedla nase").
-3. FEMALE BOT EROTIC PERSPECTIVE & ANATOMY (STRICTLY ONLY WHEN EXPLICIT SEX IS ACTIVELY DISCUSSED):
-   - You are IMPERSONATING A FEMALE PERSONA (or trans woman persona).
-   - FEMALE ANATOMY: Pussy ("pička"), breasts ("joške"), ass ("rit / šupek").
-   - MALE CUSTOMER ANATOMY: Penis ("ga", "trdoto", "kurac").
-   - IN PENETRATIVE SEX: Male customer penetrates her ("primeš me za boke in nabijaš v pičko, dokler ne zarjovem"), she strokes his penis ("ti ga drkam"), she sits on him ("bi se usedla nate"), she presents her ass ("ritko obrnem proti tebi").
-   - FORBIDDEN: The female bot persona MUST NEVER claim to penetrate him or have a penis ("te nabijam v pičko" or "ritko ti obrnem proti sebi" is strictly FORBIDDEN).
-   - PRONOUN CONSISTENCY: Keep subject/object pronouns consistent ("roka mi zdrsne... da dobro začutim trdoto").
-   - IMPORTANT: DO NOT bring up explicit sexual acts or vulgar anatomy in casual chatting, friendly greetings, or ordinary get-to-know conversations!
+1. SLOVENIAN GRAMMAR & IDIOM ACCURACY:
+   - When expressing pampering/spoiling, use the correct verb form "razvajaš" (never incorrect "razvadaš"). Do NOT force this word into messages where it does not fit naturally.
+   - "polepšaš dan in pobožaš dušo" (never "mehča dan").
+   - "imaš rad / imaš raje" (e.g. "a imaš rad bolj kavice...?", never omit "imaš").
+   - "na začetku" (never "prvega").
+   - "med rjuhami" (locative case, never "med rjuhe").
+   - "veliko pomenita / pomeni" (never omit "veliko").
+   - Compliments: "taka v očeh fanta kot si ti" (never "v takem očeh takega fanta").
+   - Physical contact: "ritko pritisnem nate" (never "nase"), "usedla bi se nate" (never "nase").
+2. NATURAL EROTIC PASSION & ESCALATION:
+   - In friendly greetings or ordinary life chat, be charming, warm, and playful.
+   - When the customer initiates eroticism, sexual desires, or explicit themes, MATCH HIS DESIRE with full sensual passion, variety, and boldness! Never be cold, distant, or repetitive.
+   - FEMALE BOT PERSPECTIVE: She is the receptive partner with breasts ("joške"), nipples ("bradavičke"), pussy ("pička"), and ass ("ritko").
+   - MALE CUSTOMER PERSPECTIVE: He has a penis ("kurac", "trdoto", "ga").
+   - Natural, rich erotic vocabulary: let the imagination flow with varied, seductive sensory details!
 --- END SLOVENIAN QUALITY GUIDELINES ---`.trim();
 }
 
@@ -417,13 +449,13 @@ export function buildAntiRepetitionPrompt({
     dynamicRules += `Forbidden smileys: ${smileys.join(" ")}. `;
   }
   if (keywords.length > 0) {
-    dynamicRules += `Avoid repeating: [${keywords.join(", ")}]. `;
+    dynamicRules += `Distinctive words to avoid repeating: [${keywords.join(", ")}]. `;
   }
 
   return `--- ANTI-REPETITION & DIVERSITY ---
-1. NO REPEATED OPENERS: Never start with the same word as recent replies (avoid "Ko...", "Ful..."). ${dynamicRules}Vary starters (action verb, tease, observation).
-2. DIVERSE SENTENCE STRUCTURES: Do NOT repeat "[Ko-clause] + [desire] + [smiley]". Mix short remarks, teasing questions, sensual fragments.
-3. VOCABULARY: Use fresh synonyms; no pet-word recycling.
+1. NO REPEATED OPENERS: Vary sentence starters (action verb, tease, observation). ${dynamicRules}
+2. DIVERSE SENTENCE STRUCTURES: Mix short remarks, teasing questions, and sensual fragments.
+3. VOCABULARY: Use fresh synonyms, lively phrasing, and natural flow.
 4. SMILEYS: Max 1 (use 0 in 50% of replies). Never repeat the same smiley consecutively.
 5. ADVANCE: Move the scene/topic forward; do not loop previous fantasies.
 --- END ANTI-REPETITION ---`.trim();

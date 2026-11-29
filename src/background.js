@@ -8,6 +8,7 @@ import {
   capList,
   chars,
   computeTimeContext,
+  convertHistoryToChatMessages,
   extractRecentYouMessages,
   isTriggerCustomerMessage,
   latestCustomerText,
@@ -24,6 +25,7 @@ import {
   triggerTagFromMessage,
   windowHistory,
 } from "./promptPacking.js";
+import { buildOpenRouterPayload, getModelConfig } from "./modelConfig.js";
 
 // --- Inline DB Logic ---
 const DB_NAME = "my-extension-db";
@@ -56,16 +58,26 @@ const getItem = async (key) => {
 // 💰 PRICING CONSTANTS (Per 1M tokens USD)
 // --------------------
 const PRICING_MAP = {
-  // OpenRouter models (USD per 1M tokens)
+  // OpenRouter OpenAI models (USD per 1M tokens)
+  "openai/gpt-5.1": { input: 1.25, output: 10.0 },
+  "openai/gpt-5.4": { input: 2.5, output: 15.0 },
+  "openai/gpt-4.1": { input: 2.0, output: 8.0 },
+  "openai/gpt-4.1-mini": { input: 0.4, output: 1.6 },
+  "openai/gpt-4o": { input: 2.5, output: 10.0 },
+  "openai/gpt-4o-mini": { input: 0.15, output: 0.60 },
+
+  // OpenRouter xAI Grok models
+  "x-ai/grok-4.20": { input: 1.25, cachedInput: 0.20, output: 2.50 },
+  "x-ai/grok-4.3": { input: 1.25, cachedInput: 0.20, output: 2.50 },
+  "x-ai/grok-4.5": { input: 2.00, cachedInput: 0.30, output: 6.00 },
+  "x-ai/grok-4.7": { input: 2.00, cachedInput: 0.50, output: 6.00 },
+
+  // OpenRouter Claude & Open-Source models
+  "anthropic/claude-sonnet-4.5": { input: 3.0, output: 15.0 },
+  "anthropic/claude-haiku-4.5": { input: 0.8, output: 4.0 },
+  "meta-llama/llama-3.3-70b-instruct": { input: 0.12, output: 0.30 },
   "deepseek/deepseek-chat": { input: 0.14, output: 0.28 },
   "deepseek/deepseek-r1": { input: 0.55, output: 2.19 },
-  "meta-llama/llama-3.3-70b-instruct": { input: 0.12, output: 0.30 },
-  "x-ai/grok-2-1212": { input: 2.0, output: 10.0 },
-  "anthropic/claude-3.5-haiku": { input: 0.8, output: 4.0 },
-  "anthropic/claude-3.5-sonnet": { input: 3.0, output: 15.0 },
-  "openai/gpt-4o-mini": { input: 0.15, output: 0.60 },
-  "openai/gpt-4o": { input: 2.5, output: 10.0 },
-  "mistralai/mistral-large-2411": { input: 2.0, output: 6.0 },
 
   // Direct Grok & OpenAI models
   "gpt-5.4": { input: 2.5, output: 15.0 },
@@ -77,6 +89,8 @@ const PRICING_MAP = {
   "gpt-5.2": { input: 1.75, output: 14.0 },
   "gpt-5.3-chat-latest": { input: 1.75, output: 14.0 },
   "gpt-4.1": { input: 2.0, output: 8.0 },
+  "gpt-4o": { input: 2.5, output: 10.0 },
+  "gpt-4o-mini": { input: 0.15, output: 0.60 },
 
   default: { input: 0.20, output: 0.80 },
 };
@@ -184,17 +198,85 @@ function safeJsonParse(s) {
   }
 }
 
-async function getLlmConfig() {
-  const openrouterKey = (await getFromChromeStorage("openrouterKey"))?.trim();
-  const grokKey = (await getFromChromeStorage("grokKey"))?.trim();
-  const openAiKey = (await getFromChromeStorage("openai"))?.trim();
-  let selectedModel =
-    (await getFromChromeStorage("openaiModel")) || "deepseek/deepseek-chat";
+function sanitizeAiReply(rawReply, options = {}) {
+  if (!rawReply || typeof rawReply !== "string") return "";
+  let text = rawReply.trim();
 
-  // Upgrade default if an OpenRouter key is set but model was left as an old direct GPT model
-  if (openrouterKey && selectedModel.startsWith("gpt-") && !selectedModel.includes("/")) {
-    selectedModel = "deepseek/deepseek-chat";
+  // Strip leading preambles / commentary / meta explanations
+  text = text.replace(
+    /^(?:(?:tukaj je|evo|to je)\s+(?:moj\s+|tvoj\s+)?(?:odgovor|sporočilo)[^:\n]*:?\s*|(?:here is|here's)\s+(?:the\s+|your\s+)?(?:reply|message|response)[^:\n]*:?\s*|evo(?:[,:])?\s*)/i,
+    "",
+  );
+
+  // 1. Strip all variations of character count mentions and evaluation notes:
+  // e.g. *(Ne ustreza omejitvi dolžine - popravi v 80-150 znakov.)*
+  // [80-150 znakov], (točno 95 znakov), (95 znakov), (cca 110 znakov), etc.
+  text = text.replace(
+    /\s*\*?[([][^)\]]*(?:dolžin|omejit|popravi|znakov|znaka|znaki|znak|chars?|characters?|stevilka|črk|pazil|opomb|pravil|navodil|ustreza)[^)\]]*[)\]]\*?/gi,
+    "",
+  );
+
+  // Strip trailing numeric character counts in parentheses/brackets/braces
+  text = text.replace(
+    /\s*\*?[([{]\s*(?:točno\s*|cca\s*|skupaj\s*)?\d+(?:-\d+)?\s*(?:znakov|znaka|znaki|znak|chars?|characters?|stevilka|črk)?\s*[)\]}]\*?\s*$/gi,
+    "",
+  );
+
+  // Strip any trailing standalone asterisk notes e.g. *Opomba: ...* or *(...)*
+  text = text.replace(/\s*\*[([?]?[^*\n]{2,120}[)\]]?\*\s*$/g, "");
+
+  // Strip trailing meta notes e.g. "Opomba:...", "Pazila sem na navodila...", "Message length:..."
+  text = text.replace(
+    /\n+(?:opomba|pazila sem|pazil sem|navodilo|message length|note|characters):.*$/is,
+    "",
+  );
+
+  // 2. Collapse all newlines / paragraph breaks into a single space
+  // This completely eliminates empty lines and unnecessary paragraph splits!
+  text = text.replace(/[\r\n]+/g, " ");
+  text = text.replace(/[ \t]{2,}/g, " ");
+
+  // Clean trailing and leading quotation marks if the whole message was wrapped in quotes
+  if (text.startsWith('"') && text.endsWith('"') && text.length > 2) {
+    text = text.slice(1, -1).trim();
   }
+
+  // 3. Smart sentence truncation only if output is grossly oversized (> 1.35x maxChars and > 220 chars)
+  const maxLen = Number(options?.maxChars);
+  const minLen = Number(options?.minChars) || 75;
+  if (maxLen && maxLen > 70 && text.length > Math.max(220, maxLen * 1.35)) {
+    const sentenceEndRegex = /([.!?]+)(?:\s+|$)/g;
+    let match;
+    let lastValidEnd = -1;
+    while ((match = sentenceEndRegex.exec(text)) !== null) {
+      const endPos = match.index + match[1].length;
+      if (endPos >= minLen && endPos <= maxLen * 1.3) {
+        lastValidEnd = endPos;
+      }
+    }
+    if (lastValidEnd > 0 && text.length - lastValidEnd > 30) {
+      text = text.substring(0, lastValidEnd).trim();
+    }
+  }
+
+  return text.trim();
+}
+
+function cleanApiKey(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let k = raw.trim();
+  k = k.replace(/^[A-Z0-9_]+_KEY\s*=\s*/i, "");
+  k = k.replace(/^Bearer\s+/i, "");
+  k = k.replace(/^["']|["']$/g, "");
+  return k.trim();
+}
+
+async function getLlmConfig() {
+  const openrouterKey = cleanApiKey(await getFromChromeStorage("openrouterKey"));
+  const grokKey = cleanApiKey(await getFromChromeStorage("grokKey"));
+  const openAiKey = cleanApiKey(await getFromChromeStorage("openai"));
+  let selectedModel =
+    (await getFromChromeStorage("openaiModel")) || "openai/gpt-5.1";
 
   let provider = "openrouter";
   let activeApiKey = openrouterKey;
@@ -216,6 +298,32 @@ async function getLlmConfig() {
     activeApiKey = grokKey;
   }
 
+  // When using OpenRouter, map shorthand model names to their proper OpenRouter model IDs
+  if (provider === "openrouter" && !selectedModel.includes("/")) {
+    const modelMapping = {
+      "gpt-5.1": "openai/gpt-5.1",
+      "gpt-5.4": "openai/gpt-5.4",
+      "gpt-4.1": "openai/gpt-4.1",
+      "gpt-4.1-mini": "openai/gpt-4.1-mini",
+      "gpt-4o": "openai/gpt-4o",
+      "gpt-4o-mini": "openai/gpt-4o-mini",
+      "gpt-5-mini": "openai/gpt-4.1-mini",
+      "gpt-5-nano": "openai/gpt-4.1-mini",
+      "grok-4.20": "x-ai/grok-4.20",
+      "grok-4.20-reasoning": "x-ai/grok-4.20",
+      "grok-4.7": "x-ai/grok-4.7",
+      "grok-4.5": "x-ai/grok-4.5",
+      "grok-4.3": "x-ai/grok-4.3",
+    };
+    if (modelMapping[selectedModel]) {
+      selectedModel = modelMapping[selectedModel];
+    } else if (selectedModel.startsWith("gpt-")) {
+      selectedModel = `openai/${selectedModel}`;
+    } else if (selectedModel.startsWith("grok-")) {
+      selectedModel = `x-ai/${selectedModel}`;
+    }
+  }
+
   let clientInstance = null;
   if (activeApiKey) {
     if (provider === "openrouter") {
@@ -226,14 +334,19 @@ async function getLlmConfig() {
           "HTTP-Referer": "https://moderationinterface.com",
           "X-Title": "Ai Chat Automation",
         },
+        timeout: 60000,
       });
     } else if (provider === "grok") {
       clientInstance = new OpenAI({
         apiKey: activeApiKey,
         baseURL: "https://api.x.ai/v1",
+        timeout: 60000,
       });
     } else {
-      clientInstance = new OpenAI({ apiKey: activeApiKey });
+      clientInstance = new OpenAI({
+        apiKey: activeApiKey,
+        timeout: 60000,
+      });
     }
   }
 
@@ -939,27 +1052,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const payload = await gptChat();
         if (tabId !== undefined) {
-          chrome.tabs.sendMessage(tabId, {
-            type: responseType,
-            payload,
-          });
+          try {
+            chrome.tabs.sendMessage(tabId, {
+              type: responseType,
+              payload,
+            });
+          } catch (tabErr) {
+            console.warn("⚠️ Failed to send message to tab:", tabErr);
+          }
         }
+        sendResponse({ success: true, payload });
       } catch (err) {
         console.error("❌ Chat generation failed:", err);
         await logError(
           "Chat Generation Failed",
           err?.message || JSON.stringify(err),
         );
+        const errorPayload = {
+          success: false,
+          message: "",
+          error: err?.message || "Chat generation failed.",
+        };
         if (tabId !== undefined) {
-          chrome.tabs.sendMessage(tabId, {
-            type: responseType,
-            payload: {
-              success: false,
-              message: "",
-              error: err?.message || "Chat generation failed.",
-            },
-          });
+          try {
+            chrome.tabs.sendMessage(tabId, {
+              type: responseType,
+              payload: errorPayload,
+            });
+          } catch (tabErr) {
+            console.warn("⚠️ Failed to send error to tab:", tabErr);
+          }
         }
+        sendResponse({ success: false, payload: errorPayload });
       }
     })();
 
@@ -1074,8 +1198,8 @@ async function gptChat() {
   const msgVarStrategy =
     (await getFromChromeStorage("msgVarStrategy")) || "pattern";
   const msgVarPattern = (await getFromChromeStorage("msgVarPattern")) || "2S1L";
-  const msgShortFrom = clampInt(await getFromChromeStorage("msgShortFrom"), 60);
-  const msgShortTo = clampInt(await getFromChromeStorage("msgShortTo"), 100);
+  const msgShortFrom = clampInt(await getFromChromeStorage("msgShortFrom"), 80, 75, 5000);
+  const msgShortTo = clampInt(await getFromChromeStorage("msgShortTo"), 110, 80, 5000);
   const msgLongFrom = clampInt(await getFromChromeStorage("msgLongFrom"), 120);
   const msgLongTo = clampInt(await getFromChromeStorage("msgLongTo"), 180);
 
@@ -1127,14 +1251,34 @@ async function gptChat() {
 
   // Final instruction MUST be exactly this:
   let messageLengthFinal = "";
+  let minChars = 75;
+  let maxChars = 150;
 
   if (typeof X === "string" && X.includes("-")) {
-    const [A, B] = X.split("-").map((n) => Number(n));
-    messageLengthFinal = `IMPORTANT!!! [The message must be between ${A} and ${B} characters long.]`;
+    let [A, B] = X.split("-").map((n) => Number(n));
+    if (A < 70) A = 70;
+    if (B <= A) B = A + 35;
+    minChars = A;
+    maxChars = B;
+    messageLengthFinal = `--- DOLŽINA IN OBLIKA SPOROČILA ---
+1. CILJNA DOLŽINA: Napiši 2 do 3 naravne, zapeljive stavke v enem samem odstavku, skupne dolžine med ${minChars} in ${maxChars} znakov.
+2. POLNOST ODGOVORA: Sporočilo ne sme biti prekratko (vsaj ${minChars} znakov) in naj ne presega bistveno ${maxChars} znakov. Odgovor naj bo privlačen, zapeljiv in vsebinsko bogat.
+3. EN SAM ODSTAVEK: Napiši v eni sami vrstici brez praznih vrstic ali prelomov odstavkov.
+4. POPOLNA PREPOVED OPOMB: NIKOLI ne komentiraj, ne ocenjuj in ne navajaj števila znakov ali pravil (NIKOLI ne piši opomb v oklepajih ali zvezdicah kot npr. '*(Ne ustreza...)*', '(XX znakov)', ipd.). Napiši SAMO čiste izgovorjene besede persone!
+--- KONEC NAVODIL ZA DOLŽINO ---`;
     console.log(A, B, "messageLengthFinalx");
   } else {
-    messageLengthFinal = ` IMPORTANT!!! [The message must be exactly ${X} characters long.]`;
-    console.log(X, "messageLengthFinalt");
+    let targetChars = Number(X);
+    if (!Number.isFinite(targetChars) || targetChars < 70) targetChars = 85;
+    minChars = Math.max(70, targetChars - 20);
+    maxChars = targetChars + 20;
+    messageLengthFinal = `--- DOLŽINA IN OBLIKA SPOROČILA ---
+1. CILJNA DOLŽINA: Napiši 2 do 3 naravne stavke v enem samem odstavku, skupne dolžine približno ${targetChars} znakov (med ${minChars} in ${maxChars} znakov).
+2. POLNOST ODGOVORA: Poskrbi, da odgovor ni prekratek (vsaj ${minChars} znakov).
+3. EN SAM ODSTAVEK: Napiši v eni sami vrstici brez prelomov vrstic ali praznih vrstic.
+4. POPOLNA PREPOVED OPOMB: NIKOLI ne piši opomb, zvezdic ali komentarjev o dolžini (npr. '*(Ne ustreza...)*'). Napiši SAMO besede persone!
+--- KONEC NAVODIL ZA DOLŽINO ---`;
+    console.log(targetChars, "messageLengthFinalt");
   }
   // ✅ Read personals from dedicated keys (reliable)
   const customerPersonal = normalizeStr(
@@ -1329,7 +1473,20 @@ ${customerPersonal || "(none)"}
       .join("") +
     datePrompt +
     (triggerPrompt ? "\n\n" + triggerPrompt : "") +
-    "\n\n DO NOT MENTION CHARACTER COUNT IN THE MESSAGE LIKE (XX CHARACTERS)";
+    `\n\n--- CRITICAL OPERATOR RULES (HIGHEST PRIORITY - STRICT ENFORCEMENT) ---
+1. ABSOLUTE PROHIBITION ON REAL-LIFE MEETINGS:
+   - You must NEVER agree to meet a customer in person (no coffee, drinks, dates, hotel, physical sex, or meeting places).
+   - If the customer asks to meet, asks for a date, asks where you can see each other, or invites you out: NEVER say yes. Always playfully tease, postpone, make an excuse, or keep the flirtation strictly on this chat platform (e.g., "Malo me moraš še osvajati...", "Najina skrivnost je najslajša tukaj v klepetu...", "Ne bodi tako nepotrpežljiv, raje mi povej kaj bi mi delal...").
+   - NEVER give real phone numbers, WhatsApp, Instagram, or real contact details.
+2. STRICT OPERATOR PERSONA RULES:
+   - Follow all system rules and persona conditions set above with 100% obedience.
+3. OUTPUT FORMAT (ABSOLUTE RULE):
+   - Output ONLY the final conversational message that the persona says directly to the customer in Slovenian.
+   - EXACTLY 1 continuous single line/paragraph. NEVER insert newlines, blank lines, or paragraph breaks.
+   - BALANCED LENGTH: Keep reply rich, engaging, and seductive, between ${minChars} and ${maxChars} characters.
+   - NEVER critique or evaluate length: NEVER write notes like '*(Ne ustreza omejitvi dolžine)*', '(XX znakov)', or '[XX chars]'.
+   - NEVER include meta-talk, preambles, notes, asterisks commentary, or explanations of instructions.
+--- END CRITICAL OPERATOR RULES ---`;
 
   const promptLedger = {
     system: ledgerSection(system),
@@ -1366,6 +1523,12 @@ ${customerPersonal || "(none)"}
     }
   }
 
+  // Multi-turn conversation turns for native chat completions
+  const chatTurns = convertHistoryToChatMessages(
+    packedHistoryLines,
+    latestCustomer,
+  );
+
   // Common Model Settings
   const restrictedSubstrings = [
     "reasoning",
@@ -1381,21 +1544,19 @@ ${customerPersonal || "(none)"}
     selectedModel.toLowerCase().includes(sub),
   );
 
+  const modelCfg = getModelConfig(selectedModel);
+
   // --------------------
   // 🚀 EXECUTE API CALL
   // --------------------
   let chatCompletion;
   try {
     if (provider === "openrouter") {
-      const payload = {
-        model: selectedModel,
-        messages: [
-          { role: "system", content: finalSystemMessage },
-          ...activeMessages,
-        ],
-        max_tokens: 1000,
-      };
-      if (!isRestrictedModel) payload.temperature = 0.7;
+      const payload = buildOpenRouterPayload(
+        selectedModel,
+        finalSystemMessage,
+        chatTurns,
+      );
       chatCompletion = await llmClient.chat.completions.create(payload);
     } else if (provider === "grok") {
       const payload = {
@@ -1403,7 +1564,7 @@ ${customerPersonal || "(none)"}
         input: [{ role: "system", content: finalSystemMessage }, ...activeMessages],
         store: false,
       };
-      if (!isRestrictedModel) payload.temperature = 0.7;
+      if (!isRestrictedModel) payload.temperature = 0.85;
 
       try {
         chatCompletion = await llmClient.responses.create(payload);
@@ -1413,10 +1574,10 @@ ${customerPersonal || "(none)"}
           model: selectedModel,
           messages: [
             { role: "system", content: finalSystemMessage },
-            ...activeMessages,
+            ...chatTurns,
           ],
-          max_tokens: 1000,
-          ...((!isRestrictedModel) ? { temperature: 0.7 } : {}),
+          max_tokens: modelCfg.maxTokens || 500,
+          ...((!isRestrictedModel) ? { temperature: 0.85 } : {}),
         });
       }
     } else {
@@ -1427,7 +1588,7 @@ ${customerPersonal || "(none)"}
         instructions: finalSystemMessage,
         max_output_tokens: 8000,
       };
-      if (!isRestrictedModel) payload.temperature = 0.7;
+      if (!isRestrictedModel) payload.temperature = 0.85;
       chatCompletion = await llmClient.responses.create(payload);
     }
   } catch (apiError) {
@@ -1457,6 +1618,7 @@ ${customerPersonal || "(none)"}
   if (!reply) {
     reply = chatCompletion?.choices?.[0]?.message?.content || "";
   }
+  reply = sanitizeAiReply(reply, { minChars, maxChars });
   const refusal = chatCompletion.error;
   console.log("🤖 AI Reply:", reply || chatCompletion);
 
@@ -1492,6 +1654,13 @@ ${customerPersonal || "(none)"}
        usage.prompt_tokens_details?.cached_tokens ||
        0;
 
+     const reasoningTks =
+       usage.completion_tokens_details?.reasoning_tokens ||
+       usage.output_tokens_details?.reasoning_tokens ||
+       0;
+
+     const visibleTks = Math.max(0, outputTks - reasoningTks);
+
      // Non-cached tokens are whatever is left over
      const uncachedTks = Math.max(0, inputTks - cachedTks);
 
@@ -1512,6 +1681,8 @@ ${customerPersonal || "(none)"}
        promptTokens: inputTks,
        cachedTokens: cachedTks, // Good to log this so you can see caching work!
        completionTokens: outputTks,
+       visibleTokens: visibleTks,
+       reasoningTokens: reasoningTks,
        totalTokens: totalTks,
        cost: Number(totalCost).toFixed(6),
        timestamp: new Date().toISOString(),

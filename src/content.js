@@ -128,6 +128,7 @@ let classItems = {
 let mode = 2; // 1: Learn, 2: Suggest, 3: Auto
 let AiInsert = false;
 let dataGrabbed = false;
+let autoRetryCount = 0;
 
 // ✅ Accept “correct” block even if values are blank, as long as labels exist
 function looksLikePersonalBlock(text) {
@@ -157,16 +158,59 @@ function isExtensionValid() {
   }
 }
 
-function safeSendMessage(payload) {
-  if (!isExtensionValid()) return;
+function showConnectionError(msg) {
+  clearPendingTimer();
+  removeBanner();
+  const textBox = document.getElementById(idItems.textBox);
+  const mainCard = textBox?.closest("." + classItems.mainCard);
+  if (!mainCard) return;
+  let card = document.getElementById("ai-suggestion-card");
+  if (!card) {
+    card = document.createElement("div");
+    card.id = "ai-suggestion-card";
+    card.style.cssText = `
+      width: 100%;
+      background: #fff0f0;
+      border: 1px solid #f5c6cb;
+      border-radius: 6px;
+      padding: 6px;
+      font-family: monospace;
+      font-size: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      max-height: 140px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    `;
+    const modeButtons = document.getElementById("mode-switcher");
+    if (modeButtons) mainCard.insertBefore(card, modeButtons);
+    else mainCard.appendChild(card);
+  }
+  card.innerHTML = `
+    <div style="color: #c00; font-weight: bold; margin-bottom: 4px;">⚠️ Extension Reconnected:</div>
+    <div style="color: #333;">${escapeHtml(msg)}</div>
+  `;
+  card.style.background = "#fff0f0";
+  card.style.borderColor = "#f5c6cb";
+}
+
+function safeSendMessage(payload, onResponse) {
+  if (!isExtensionValid()) {
+    showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+    return;
+  }
   try {
-    chrome.runtime.sendMessage(payload, () => {
+    chrome.runtime.sendMessage(payload, (response) => {
       if (chrome.runtime?.lastError) {
-        // Silently ignore context invalidation error
+        const err = chrome.runtime.lastError.message || "Connection failed";
+        console.warn("⚠️ safeSendMessage lastError:", err);
+        showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+      } else if (onResponse && response) {
+        onResponse(response);
       }
     });
   } catch {
-    // Ignore invalidated context
+    showConnectionError("The extension disconnected. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
   }
 }
 
@@ -185,143 +229,153 @@ function clearPendingTimer() {
   }
 }
 
+async function handleSuggestionResponse(payload) {
+  clearPendingTimer();
+  removeBanner();
+  if (mode !== 2) return;
+
+  const textBox = document.getElementById(idItems.textBox);
+  const mainCard = textBox?.closest("." + classItems.mainCard);
+  if (!mainCard) return;
+
+  let suggestionCard = document.getElementById("ai-suggestion-card");
+  let suggestionText = "";
+
+  if (payload?.success) {
+    suggestionText = (payload?.message || "").trim();
+  }
+
+  if (!suggestionCard) {
+    suggestionCard = document.createElement("div");
+    suggestionCard.id = "ai-suggestion-card";
+    suggestionCard.style.cssText = `
+      width: 100%;
+      background: #f5f5f5;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      padding: 6px;
+      font-family: monospace;
+      font-size: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      max-height: 140px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    `;
+
+    const modeButtons = document.getElementById("mode-switcher");
+    if (modeButtons) mainCard.insertBefore(suggestionCard, modeButtons);
+    else mainCard.appendChild(suggestionCard);
+  }
+
+  if (!payload?.success) {
+    suggestionCard.innerHTML = `
+      <div style="color: #c00; font-weight: bold; margin-bottom: 4px;">⚠️ Suggestion Error:</div>
+      <div style="color: #333;">${escapeHtml(payload?.error || "Failed to get suggestion from AI.")}</div>
+    `;
+    suggestionCard.style.background = "#fff0f0";
+    suggestionCard.style.borderColor = "#f5c6cb";
+  } else {
+    suggestionCard.style.background = "#f5f5f5";
+    suggestionCard.style.borderColor = "#ccc";
+    await pushToBoundedArray("lastAISuggestion", suggestionText, 10);
+
+    let suggestArr = (await getArrayFromChromeStorage("suggestions")) || [];
+    if (!suggestArr.includes(suggestionText)) {
+      if (suggestArr.length >= 10) suggestArr.shift();
+      suggestArr.push(suggestionText);
+    }
+
+    suggestionCard.innerHTML = `
+      <b>💬Suggested reply:</b>
+      <p>${escapeHtml(suggestionText)}</p>
+      <div style="display:flex;justify-content:center;gap:5px;flex-wrap:wrap;">
+        <button id="insert-suggestion-btn" style="
+          width: 120px;height: 32px;padding: 2px 8px;font-size: 13px;
+          background-color: #4CAF50;color: white;border: none;border-radius: 6px;cursor: pointer;">
+          Insert Text
+        </button>
+        <button id="insert-send-suggestion-btn" style="
+          width: 120px;height: 32px;padding: 2px 8px;font-size: 13px;
+          background-color: #2196F3;color: white;border: none;border-radius: 6px;cursor: pointer;">
+          Insert & Send
+        </button>
+      </div>
+    `;
+
+    document
+      .getElementById("insert-suggestion-btn")
+      ?.addEventListener("click", () => insertSuggestionText(suggestionText));
+
+    document
+      .getElementById("insert-send-suggestion-btn")
+      ?.addEventListener("click", () =>
+        insertAndSendSuggestion(suggestionText)
+      );
+  }
+}
+
+async function handleAutoResponse(payload) {
+  clearPendingTimer();
+  removeBanner();
+  if (mode !== 3) return;
+
+  if (!payload?.success) {
+    showBanner(
+      payload?.error || "❌ Failed to get suggestion from AI."
+    );
+    await new Promise((r) => setTimeout(r, 4000));
+    removeBanner();
+    return;
+  }
+
+  const responseText = (payload?.message || "").trim();
+  if (!responseText) return console.warn("⚠️ Empty AI response payload.");
+
+  await pushToBoundedArray("lastAISuggestion", responseText, 10);
+
+  const textBox = document.getElementById(idItems.textBox);
+  if (!textBox) return console.error("❌ Textbox not found.");
+
+  if (responseText.length < 70 && !(await skipShortRegenerate()) && autoRetryCount < 1) {
+    autoRetryCount++;
+    showBanner("⚠️ Response too short Regenerating...");
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    removeBanner();
+    await autoMode();
+    return;
+  }
+  autoRetryCount = 0;
+
+  let sendButton = document.querySelector('button[type="submit"]');
+  if (!sendButton) return console.error("❌ Send button not found.");
+
+  textBox.focus();
+  document.execCommand("insertText", false, responseText);
+  textBox.value = responseText;
+  textBox.dispatchEvent(new Event("input", { bubbles: true }));
+  textBox.dispatchEvent(new Event("change", { bubbles: true }));
+  textBox.focus();
+
+  sendButton?.removeAttribute("disabled");
+  for (let i = 0; i < 10; i++) {
+    showBanner("Waiting time: " + (10 - i) + " seconds...");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    removeBanner();
+  }
+  sendButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+}
+
 chrome.runtime.onMessage.addListener(async (message) => {
   if (!isExtensionValid()) return;
   try {
     if (message.type === "suggestionResponse") {
-      clearPendingTimer();
-      removeBanner();
-      if (mode !== 2) return;
-
-      const textBox = document.getElementById(idItems.textBox);
-      const mainCard = textBox?.closest("." + classItems.mainCard);
-      if (!mainCard) return;
-
-      let suggestionCard = document.getElementById("ai-suggestion-card");
-      let suggestionText = "";
-
-      if (message?.payload?.success) {
-        suggestionText = (message.payload?.message || "").trim();
-      }
-
-      if (!suggestionCard) {
-        suggestionCard = document.createElement("div");
-        suggestionCard.id = "ai-suggestion-card";
-        suggestionCard.style.cssText = `
-          width: 100%;
-          background: #f5f5f5;
-          border: 1px solid #ccc;
-          border-radius: 6px;
-          padding: 6px;
-          font-family: monospace;
-          font-size: 14px;
-          display: flex;
-          flex-direction: column;
-          overflow-y: auto;
-          max-height: 140px;
-          box-shadow: 0 2px 6px rgba(0,0,0,0.1);
-        `;
-
-        const modeButtons = document.getElementById("mode-switcher");
-        if (modeButtons) mainCard.insertBefore(suggestionCard, modeButtons);
-        else mainCard.appendChild(suggestionCard);
-      }
-
-      if (!message?.payload?.success) {
-        suggestionCard.innerHTML = `
-          <div style="color: #c00; font-weight: bold; margin-bottom: 4px;">⚠️ Suggestion Error:</div>
-          <div style="color: #333;">${escapeHtml(message?.payload?.error || "Failed to get suggestion from AI.")}</div>
-        `;
-        suggestionCard.style.background = "#fff0f0";
-        suggestionCard.style.borderColor = "#f5c6cb";
-      } else {
-        suggestionCard.style.background = "#f5f5f5";
-        suggestionCard.style.borderColor = "#ccc";
-        await pushToBoundedArray("lastAISuggestion", suggestionText, 10);
-
-        let suggestArr = (await getArrayFromChromeStorage("suggestions")) || [];
-        if (!suggestArr.includes(suggestionText)) {
-          if (suggestArr.length >= 10) suggestArr.shift();
-          suggestArr.push(suggestionText);
-        }
-
-        suggestionCard.innerHTML = `
-          <b>💬Suggested reply:</b>
-          <p>${escapeHtml(suggestionText)}</p>
-          <div style="display:flex;justify-content:center;gap:5px;flex-wrap:wrap;">
-            <button id="insert-suggestion-btn" style="
-              width: 120px;height: 32px;padding: 2px 8px;font-size: 13px;
-              background-color: #4CAF50;color: white;border: none;border-radius: 6px;cursor: pointer;">
-              Insert Text
-            </button>
-            <button id="insert-send-suggestion-btn" style="
-              width: 120px;height: 32px;padding: 2px 8px;font-size: 13px;
-              background-color: #2196F3;color: white;border: none;border-radius: 6px;cursor: pointer;">
-              Insert & Send
-            </button>
-          </div>
-        `;
-
-        document
-          .getElementById("insert-suggestion-btn")
-          ?.addEventListener("click", () => insertSuggestionText(suggestionText));
-
-        document
-          .getElementById("insert-send-suggestion-btn")
-          ?.addEventListener("click", () =>
-            insertAndSendSuggestion(suggestionText)
-          );
-      }
+      await handleSuggestionResponse(message.payload);
     }
 
     if (message.type === "autoResponse") {
-      clearPendingTimer();
-      removeBanner();
-      if (mode !== 3) return;
-
-      if (!message?.payload?.success) {
-        showBanner(
-          message?.payload?.error || "❌ Failed to get suggestion from AI."
-        );
-        await new Promise((r) => setTimeout(r, 4000));
-        removeBanner();
-        return;
-      }
-
-      const responseText = (message?.payload?.message || "").trim();
-      if (!responseText) return console.warn("⚠️ Empty AI response payload.");
-
-      await pushToBoundedArray("lastAISuggestion", responseText, 10);
-
-      const textBox = document.getElementById(idItems.textBox);
-      if (!textBox) return console.error("❌ Textbox not found.");
-
-      if (responseText.length < 70 && !(await skipShortRegenerate())) {
-        showBanner("⚠️ Response too short Regenerating...");
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        removeBanner();
-        await autoMode();
-        return;
-      }
-
-      let sendButton = document.querySelector('button[type="submit"]');
-      if (!sendButton) return console.error("❌ Send button not found.");
-
-      textBox.focus();
-      document.execCommand("insertText", false, responseText);
-      textBox.value = responseText;
-      textBox.dispatchEvent(new Event("input", { bubbles: true }));
-      textBox.dispatchEvent(new Event("change", { bubbles: true }));
-      textBox.focus();
-
-      sendButton?.removeAttribute("disabled");
-      for (let i = 0; i < 10; i++) {
-        showBanner("Waiting time: " + (10 - i) + " seconds...");
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        removeBanner();
-      }
-      sendButton.click();
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await handleAutoResponse(message.payload);
     }
 
     // ✅ personalsResponse: only update boxes if the formatted block is valid
@@ -369,13 +423,15 @@ chrome.runtime.onMessage.addListener(async (message) => {
 async function insertSuggestionText(text) {
   AiInsert = true;
 
-  if (text.length < 75 && !(await skipShortRegenerate())) {
+  if (text.length < 75 && !(await skipShortRegenerate()) && autoRetryCount < 1) {
+    autoRetryCount++;
     showBanner("⚠️ Response too short Regenerating...");
     await new Promise((resolve) => setTimeout(resolve, 2000));
     removeBanner();
     await suggestMode();
     return;
   }
+  autoRetryCount = 0;
 
   const textBox = document.getElementById(idItems.textBox);
   if (!textBox) return;
@@ -391,13 +447,15 @@ async function insertAndSendSuggestion(text) {
   AiInsert = true;
 
   let sendButton = document.querySelector('button[type="submit"]');
-  if (text.length < 75 && !(await skipShortRegenerate())) {
+  if (text.length < 75 && !(await skipShortRegenerate()) && autoRetryCount < 1) {
+    autoRetryCount++;
     showBanner("⚠️ Response too short Regenerating...");
     await new Promise((resolve) => setTimeout(resolve, 2000));
     removeBanner();
     await suggestMode();
     return;
   }
+  autoRetryCount = 0;
 
   const textBox = document.getElementById(idItems.textBox);
   if (!textBox) return;
@@ -581,12 +639,14 @@ async function autoMode() {
   clearPendingTimer();
   pendingActionTimer = setTimeout(() => {
     removeBanner();
-    showBanner("⏱️ Auto-fill timed out. Please try again.");
+    showBanner("⏱️ Auto-fill timed out (60s). Please try again or refresh the page.");
     setTimeout(() => removeBanner(), 4000);
-  }, 30000);
+  }, 60000);
 
   if (dataGrabbed === false) await grabData(4);
-  safeSendMessage({ type: "autoFill" });
+  safeSendMessage({ type: "autoFill" }, (res) => {
+    if (res?.payload) handleAutoResponse(res.payload);
+  });
 }
 
 async function suggestMode() {
@@ -620,15 +680,17 @@ async function suggestMode() {
       else mainCard.appendChild(card);
     }
     card.innerHTML = `
-      <div style="color: #c00; font-weight: bold; margin-bottom: 4px;">⚠️ Request Timed Out</div>
-      <div style="color: #333;">The extension background service took too long to reply. Check your API key in Popup Settings and try again.</div>
+      <div style="color: #c00; font-weight: bold; margin-bottom: 4px;">⚠️ Request Timed Out (60s)</div>
+      <div style="color: #333;">The AI model took longer than 60 seconds to reply. Check your API key in Settings or try a faster model (like Grok 4.20 or GPT-5.1). If you recently reloaded the extension, please refresh this page (press F5 or Ctrl+F5).</div>
     `;
     card.style.background = "#fff0f0";
     card.style.borderColor = "#f5c6cb";
-  }, 30000);
+  }, 60000);
 
   if (dataGrabbed === false) await grabData(4);
-  safeSendMessage({ type: "getSuggestion" });
+  safeSendMessage({ type: "getSuggestion" }, (res) => {
+    if (res?.payload) handleSuggestionResponse(res.payload);
+  });
 }
 
 async function learnMode() {

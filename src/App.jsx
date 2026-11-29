@@ -50,6 +50,15 @@ const clampInt = (v, fallback, min = 1, max = 5000) => {
   return Math.min(max, Math.max(min, Math.round(n)));
 };
 
+const cleanApiKey = (raw) => {
+  if (!raw || typeof raw !== "string") return "";
+  let k = raw.trim();
+  k = k.replace(/^[A-Z0-9_]+_KEY\s*=\s*/i, "");
+  k = k.replace(/^Bearer\s+/i, "");
+  k = k.replace(/^["']|["']$/g, "");
+  return k.trim();
+};
+
 // ✅ Pattern validation (2S1L, S, 10L2S allowed)
 const validatePattern = (raw) => {
   const p = String(raw || "")
@@ -111,21 +120,35 @@ export const Label = memo(function Label({ children }) {
   );
 });
 
-const OPENROUTER_MODELS = [
-  { value: "deepseek/deepseek-chat", label: "DeepSeek V3 (Recommended - Low Cost)" },
-  { value: "deepseek/deepseek-r1", label: "DeepSeek R1 (Reasoning)" },
+const OPENROUTER_OPENAI_MODELS = [
+  { value: "openai/gpt-5.1", label: "OpenAI GPT-5.1 (Recommended - Top Quality)" },
+  { value: "openai/gpt-5.4", label: "OpenAI GPT-5.4 (Flagship Quality)" },
+  { value: "openai/gpt-4.1", label: "OpenAI GPT-4.1 (Fast & Smart)" },
+  { value: "openai/gpt-4.1-mini", label: "OpenAI GPT-4.1 Mini" },
+  { value: "openai/gpt-4o", label: "OpenAI GPT-4o (High Reliability)" },
+  { value: "openai/gpt-4o-mini", label: "OpenAI GPT-4o Mini (Cost-Effective)" },
+];
+
+const OPENROUTER_GROK_MODELS = [
+  { value: "x-ai/grok-4.20", label: "Grok 4.20 (Recommended Grok - Fast, ~50 tokens, $0.0008)" },
+  { value: "x-ai/grok-4.3", label: "Grok 4.3 (Reasoning model - 1k+ thinking tokens)" },
+  { value: "x-ai/grok-4.5", label: "Grok 4.5 (Reasoning model - 2k+ thinking tokens)" },
+  { value: "x-ai/grok-4.7", label: "Grok 4.7 (Reasoning model - 3k+ thinking tokens)" },
+];
+
+const OPENROUTER_OTHER_MODELS = [
+  { value: "anthropic/claude-sonnet-4.5", label: "Claude Sonnet 4.5" },
+  { value: "anthropic/claude-haiku-4.5", label: "Claude Haiku 4.5" },
   { value: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B Instruct" },
-  { value: "x-ai/grok-2-1212", label: "Grok 2 (OpenRouter)" },
-  { value: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku" },
-  { value: "openai/gpt-4o-mini", label: "GPT-4o Mini (OpenRouter)" },
-  { value: "openai/gpt-4o", label: "GPT-4o (OpenRouter)" },
-  { value: "mistralai/mistral-large-2411", label: "Mistral Large" },
+  { value: "deepseek/deepseek-chat", label: "DeepSeek V3 (Budget)" },
 ];
 
 const PRESET_MODELS = [
-  ...OPENROUTER_MODELS.map((m) => m.value),
-  "grok-4.20-reasoning",
+  ...OPENROUTER_OPENAI_MODELS.map((m) => m.value),
+  ...OPENROUTER_GROK_MODELS.map((m) => m.value),
+  ...OPENROUTER_OTHER_MODELS.map((m) => m.value),
   "grok-4.20",
+  "grok-4.20-reasoning",
   "gpt-5.4",
   "gpt-5.3-chat-latest",
   "gpt-5.2",
@@ -133,6 +156,8 @@ const PRESET_MODELS = [
   "gpt-5-mini",
   "gpt-5-nano",
   "gpt-4.1",
+  "gpt-4o",
+  "gpt-4o-mini",
 ];
 
 export const TabBtn = memo(function TabBtn({ label, active, onClick }) {
@@ -260,7 +285,7 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
   );
 
   // APIs & Models
-  const [openaiModel, setOpenaiModel] = useState("deepseek/deepseek-chat");
+  const [openaiModel, setOpenaiModel] = useState("openai/gpt-5.1");
   const [openrouterKey, setOpenrouterKey] = useState("");
   const [openAi, setOpenAiKey] = useState("");
   const [grokKey, setGrokKey] = useState("");
@@ -452,9 +477,9 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
     await chromeSet({
       system: text,
       openaiModel: openaiModel.trim(),
-      openrouterKey: openrouterKey.trim(),
-      openai: openAi.trim(),
-      grokKey: grokKey.trim(),
+      openrouterKey: cleanApiKey(openrouterKey),
+      openai: cleanApiKey(openAi),
+      grokKey: cleanApiKey(grokKey),
       model: "openrouter",
 
       learnExamplesLimit,
@@ -679,28 +704,38 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
                         }
                       }}
                     >
-                      <optgroup label="OpenRouter (Recommended)">
-                        {OPENROUTER_MODELS.map((m) => (
+                      <optgroup label="xAI Grok Models (via OpenRouter - Fast, Low Cost & Safe)">
+                        {OPENROUTER_GROK_MODELS.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="OpenAI Models (via OpenRouter)">
+                        {OPENROUTER_OPENAI_MODELS.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Claude & Open Source (via OpenRouter)">
+                        {OPENROUTER_OTHER_MODELS.map((m) => (
                           <option key={m.value} value={m.value}>
                             {m.label}
                           </option>
                         ))}
                         <option value="custom">Custom OpenRouter Model ID...</option>
                       </optgroup>
-                      <optgroup label="Grok (Direct xAI)">
-                        <option value="grok-4.20-reasoning">
-                          grok-4.20-reasoning
-                        </option>
+                      <optgroup label="Direct xAI (Grok API Key)">
                         <option value="grok-4.20">grok-4.20</option>
+                        <option value="grok-4.20-reasoning">grok-4.20-reasoning</option>
                       </optgroup>
-                      <optgroup label="OpenAI (Direct)">
-                        <option value="gpt-5.4">gpt-5.4</option>
-                        <option value="gpt-5.3-chat-latest">gpt-5.3</option>
-                        <option value="gpt-5.2">gpt-5.2</option>
+                      <optgroup label="Direct OpenAI (OpenAI API Key)">
                         <option value="gpt-5.1">gpt-5.1</option>
-                        <option value="gpt-5-mini">gpt-5-mini</option>
-                        <option value="gpt-5-nano">gpt-5-nano</option>
+                        <option value="gpt-5.4">gpt-5.4</option>
                         <option value="gpt-4.1">gpt-4.1</option>
+                        <option value="gpt-4o">gpt-4o</option>
+                        <option value="gpt-4o-mini">gpt-4o-mini</option>
                       </optgroup>
                     </Select>
 
@@ -985,6 +1020,11 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
                   <div className="text-xs text-gray-500">Output Tokens</div>
                   <div className="text-lg font-bold">
                     {stats?.completionTokens || 0}
+                    {stats?.reasoningTokens ? (
+                      <span className="text-xs font-normal text-gray-500 block">
+                        ({stats.visibleTokens || 0} visible + {stats.reasoningTokens} thinking)
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="col-span-2">
