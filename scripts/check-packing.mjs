@@ -103,7 +103,7 @@ assert(newInfoDir.includes("NEVER HALLUCINATE PREVIOUS KNOWLEDGE"), "new info di
 
 const slovenianQuality = buildSlovenianQualityPrompt();
 assert(slovenianQuality.includes("SLOVENIAN LANGUAGE & QUALITY GUIDELINES"), "slovenian quality header");
-assert(slovenianQuality.includes("razvajaš"), "slovenian quality includes razvajaš verb rule");
+assert(slovenianQuality.includes("dvojina"), "slovenian quality includes dual (dvojina) grammar rule");
 
 const fortyChars = "1234567890123456789012345678901234567890";
 assert(fortyChars.length === 40, "fixture is 40 chars");

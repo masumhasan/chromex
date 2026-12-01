@@ -260,6 +260,12 @@ export const NumericInput = memo(function NumericInput({
         const raw = e.target.value;
         const filtered = raw.replace(/[^\d]/g, "");
         setLocal(filtered);
+        if (filtered !== "") {
+          const parsed = parseInt(filtered, 10);
+          if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+            onValue(parsed);
+          }
+        }
       }}
       onBlur={() => commit()}
       onKeyDown={(e) => {
@@ -553,8 +559,9 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
       {/* Top bar */}
       <div className="sticky top-0 z-20 bg-gray-50 border-b border-gray-200">
         <div className="px-4 py-3 flex items-center justify-between">
-          <div className="text-base font-bold text-gray-900">
-            AI Chat Automation
+          <div className="text-base font-bold text-gray-900 flex items-center gap-2">
+            <img src="/icons/icon32.png" alt="Logo" className="w-6 h-6 rounded-full" />
+            <span>AI Chat Automation</span>
           </div>
 
           <div className="flex items-center gap-2">
