@@ -169,7 +169,7 @@ export function getModelConfig(modelId) {
 /**
  * Build unified request payload for OpenRouter chat completions
  */
-export function buildOpenRouterPayload(modelId, systemPrompt, chatTurns) {
+export function buildOpenRouterPayload(modelId, systemPrompt, chatTurns, options = {}) {
   const config = getModelConfig(modelId);
 
   const messages = [
@@ -177,10 +177,18 @@ export function buildOpenRouterPayload(modelId, systemPrompt, chatTurns) {
     ...chatTurns,
   ];
 
+  let maxTokens = config.maxTokens;
+  if (!config.isReasoning && options?.maxChars) {
+    const targetMaxChars = Number(options.maxChars);
+    if (Number.isFinite(targetMaxChars) && targetMaxChars > 0) {
+      maxTokens = Math.max(160, Math.min(config.maxTokens, Math.ceil(targetMaxChars * 0.9)));
+    }
+  }
+
   const payload = {
     model: modelId,
     messages,
-    max_tokens: config.maxTokens,
+    max_tokens: maxTokens,
   };
 
   if (config.temperature !== null && config.temperature !== undefined) {

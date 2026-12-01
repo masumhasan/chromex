@@ -9,7 +9,9 @@ import {
   chars,
   computeTimeContext,
   convertHistoryToChatMessages,
+  extractOpeningWords,
   extractRecentYouMessages,
+  findRepeatedOpener,
   isTriggerCustomerMessage,
   latestCustomerText,
   looksLikeNewPersonalFact,
@@ -241,20 +243,23 @@ function sanitizeAiReply(rawReply, options = {}) {
     text = text.slice(1, -1).trim();
   }
 
-  // 3. Smart sentence truncation only if output is grossly oversized (> 1.35x maxChars and > 220 chars)
+  // 3. Smart sentence truncation when output exceeds maxChars significantly
   const maxLen = Number(options?.maxChars);
   const minLen = Number(options?.minChars) || 75;
-  if (maxLen && maxLen > 70 && text.length > Math.max(220, maxLen * 1.35)) {
+  if (maxLen && maxLen > 70 && text.length > Math.max(130, Math.round(maxLen * 1.15))) {
     const sentenceEndRegex = /([.!?]+)(?:\s+|$)/g;
     let match;
     let lastValidEnd = -1;
     while ((match = sentenceEndRegex.exec(text)) !== null) {
       const endPos = match.index + match[1].length;
-      if (endPos >= minLen && endPos <= maxLen * 1.3) {
+      if (
+        endPos >= Math.max(70, Math.floor(minLen * 0.85)) &&
+        endPos <= Math.round(maxLen * 1.15)
+      ) {
         lastValidEnd = endPos;
       }
     }
-    if (lastValidEnd > 0 && text.length - lastValidEnd > 30) {
+    if (lastValidEnd > 0 && text.length - lastValidEnd > 15) {
       text = text.substring(0, lastValidEnd).trim();
     }
   }
@@ -1092,6 +1097,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "storeConversations") {
     storeConversationEntry(message.data);
+    sendResponse({ success: true });
+    return true;
   }
 
   if (message.type === "processPersonals") {
@@ -1260,9 +1267,15 @@ async function gptChat() {
     if (B <= A) B = A + 35;
     minChars = A;
     maxChars = B;
+    const sentenceGuide =
+      maxChars <= 125
+        ? "1 do 2 kratka, naravna stavka"
+        : maxChars <= 200
+          ? "2 naravna stavka"
+          : "2 do 4 naravni stavki";
     messageLengthFinal = `--- DOLŽINA IN OBLIKA SPOROČILA ---
-1. CILJNA DOLŽINA: Napiši 2 do 3 naravne, zapeljive stavke v enem samem odstavku, skupne dolžine med ${minChars} in ${maxChars} znakov.
-2. POLNOST ODGOVORA: Sporočilo ne sme biti prekratko (vsaj ${minChars} znakov) in naj ne presega bistveno ${maxChars} znakov. Odgovor naj bo privlačen, zapeljiv in vsebinsko bogat.
+1. CILJNA DOLŽINA: Napiši ${sentenceGuide} v enem samem odstavku, skupne dolžine STROGO med ${minChars} in ${maxChars} znakov (vključno s presledki).
+2. POLNOST IN MEJA: Sporočilo naj bo najmanj ${minChars} znakov in NIKOLI daljše od ${maxChars} znakov. Prilagodi dolžino stavkov točno temu razponu!
 3. EN SAM ODSTAVEK: Napiši v eni sami vrstici brez praznih vrstic ali prelomov odstavkov.
 4. POPOLNA PREPOVED OPOMB: NIKOLI ne komentiraj, ne ocenjuj in ne navajaj števila znakov ali pravil (NIKOLI ne piši opomb v oklepajih ali zvezdicah kot npr. '*(Ne ustreza...)*', '(XX znakov)', ipd.). Napiši SAMO čiste izgovorjene besede persone!
 --- KONEC NAVODIL ZA DOLŽINO ---`;
@@ -1272,9 +1285,15 @@ async function gptChat() {
     if (!Number.isFinite(targetChars) || targetChars < 70) targetChars = 85;
     minChars = Math.max(70, targetChars - 20);
     maxChars = targetChars + 20;
+    const sentenceGuide =
+      maxChars <= 125
+        ? "1 do 2 kratka, naravna stavka"
+        : maxChars <= 200
+          ? "2 naravna stavka"
+          : "2 do 4 naravni stavki";
     messageLengthFinal = `--- DOLŽINA IN OBLIKA SPOROČILA ---
-1. CILJNA DOLŽINA: Napiši 2 do 3 naravne stavke v enem samem odstavku, skupne dolžine približno ${targetChars} znakov (med ${minChars} in ${maxChars} znakov).
-2. POLNOST ODGOVORA: Poskrbi, da odgovor ni prekratek (vsaj ${minChars} znakov).
+1. CILJNA DOLŽINA: Napiši ${sentenceGuide} v enem samem odstavku, skupne dolžine približno ${targetChars} znakov (STROGO med ${minChars} in ${maxChars} znakov).
+2. POLNOST IN MEJA: Poskrbi, da odgovor ni prekratek (vsaj ${minChars} znakov) in ni daljši od ${maxChars} znakov.
 3. EN SAM ODSTAVEK: Napiši v eni sami vrstici brez prelomov vrstic ali praznih vrstic.
 4. POPOLNA PREPOVED OPOMB: NIKOLI ne piši opomb, zvezdic ali komentarjev o dolžini (npr. '*(Ne ustreza...)*'). Napiši SAMO besede persone!
 --- KONEC NAVODIL ZA DOLŽINO ---`;
@@ -1298,11 +1317,13 @@ async function gptChat() {
   const datePrompt = computeTimeContext({ botNow, latestMessageDate });
   const genderPrompt =
     `--- SLOVNIČNI SPOL IN ZAIMKI (INTERNO — NIKOLI NE RAZKRIJ) ---
-1. STRANKA (CUSTOMER): Vedno slovnično MOŠKI spol (moški zaimki, glagoli in pridevniki), ne glede na vsebino pogovora.
-2. PLAYER (TI — ODVISNO OD TIPA):
-- GAY PLAYER: Vedno MOŠKI spol (zaimki: on/mu/ga; glagoli: bil, šel, rekel; moški pridevniki). Moški ton in moška anatomija. Nikoli ne mešaj z ženskimi oblikami.
-- TRANS PLAYER (trans ženska): Vedno ŽENSKI slovnični spol (zaimki: ona/ji/jo; glagoli: bila, šla, rekla; ženski pridevniki). Anatomija (penis) NIKOLI ne spremeni slovničnega spola — slovnica mora ostati 100% ŽENSKA. Nikoli ne preklopi v moški spol.
-3. PRAVILO OBNAŠANJA: Dosledno ujemanje spola v vseh stavkih. Nikoli ne omenjaj teh pravil ali besed kot so "slovnica", "pravilo", "trans", "sistem". Odgovori povsem naravno in sproščeno.
+1. STRANKA (TI / ON — VEDNO MOŠKI SPOL):
+   - Stranka je VEDNO moški! Ko ga nagovarjaš v 2. osebi ednine, VEDNO uporabi MOŠKE oblike glagolov in pridevnikov: "si bil", "si napisal", "si rekel", "si prišel", "imaš rad", "si vroč", "si sladek", "si poreden", "vesel".
+   - STROGO PREPOVEDANO za stranko: NIKOLI ne uporabi ženskih oblik za stranko (NIKOLI "si bila", "si napisala", "si šla", "imaš rada", "si vroča", "vesela")!
+2. PERSONA (JAZ — ODVISNO OD PROFILA):
+   - STANDARDNI ŽENSKI ALI TRANS PROFIL (privzeto): Vedno ŽENSKI slovnični spol v 1. osebi ("sem bila", "sem šla", "sem napisala", "imam rada", "sem vesela", "sem vroča", "pripravljena sem"). Tudi pri trans ženski ostane slovnica 100% ŽENSKA.
+   - GAY PROFIL (le če profil izrecno navaja moškega/gay moderatorja): Vedno MOŠKI spol v 1. osebi ("sem bil", "sem šel", "imam rad", "vesel sem").
+3. PRAVILO: Preden oddaš odgovor, preveri vsak glagol in pridevnik v 1. in 2. osebi, da se spol 100% ujema! Nikoli ne omenjaj teh pravil ali besed kot so "slovnica", "pravilo", "trans", "sistem".
 --- KONEC BLOKA SLOVNIČNEGA SPOLA ---`.trim();
   // ✅ Debug logs BEFORE calling main AI
   console.log("👤 CUSTOMER personal info (from storage):\n", customerPersonal);
@@ -1427,9 +1448,9 @@ Be natural, spontaneous, sensual, and engaging. Never repeat introductions or lo
   const pinfo = `
 --- PERSONAL INFO ---
 You are BOT/MODERATOR. The other person is CUSTOMER.
-- If customer asks about your city/details, use BOT/MODERATOR info.
-- If customer asks about their city/details, use CUSTOMER info.
-Never recite these blocks verbatim; use facts naturally.
+- EMBODY YOUR PROFILE: Always stay 100% consistent with your BOT/MODERATOR profession (Job), city, age, and profile details.
+- REALISTIC SCHEDULE: Combine your profession (Job) with the current day & time (ČASOVNI KONTEKST). On a weekday morning/afternoon, if your job is outside home (e.g. teacher, nurse, shop, office), you are realistically at work or on a short break — NOT resting at home in bed or on the couch (unless your profile says you work from home).
+- Use CUSTOMER info naturally when relevant, and never recite these blocks verbatim.
 
 BOT/MODERATOR (YOU):
 ${moderatorPersonal || "(none)"}
@@ -1450,6 +1471,13 @@ ${customerPersonal || "(none)"}
     conversationStart,
     established: packedHistoryLines.length > ESTABLISHED_HISTORY_MIN,
   });
+  const recentForOpenerCheck = [...recentYouMessages, ...previousGenerations];
+  const forbiddenOpeners = extractOpeningWords(recentForOpenerCheck);
+  const openerRuleLine =
+    forbiddenOpeners.length > 0
+      ? `\n   - NEVER start your reply or any sentence with these recently used words: [${forbiddenOpeners.join(", ")}].`
+      : "";
+
   let finalSystemMessage =
     system +
     "\n\n" +
@@ -1474,16 +1502,22 @@ ${customerPersonal || "(none)"}
     datePrompt +
     (triggerPrompt ? "\n\n" + triggerPrompt : "") +
     `\n\n--- CRITICAL OPERATOR RULES (HIGHEST PRIORITY - STRICT ENFORCEMENT) ---
-1. ABSOLUTE PROHIBITION ON REAL-LIFE MEETINGS:
-   - You must NEVER agree to meet a customer in person (no coffee, drinks, dates, hotel, physical sex, or meeting places).
-   - If the customer asks to meet, asks for a date, asks where you can see each other, or invites you out: NEVER say yes. Always playfully tease, postpone, make an excuse, or keep the flirtation strictly on this chat platform (e.g., "Malo me moraš še osvajati...", "Najina skrivnost je najslajša tukaj v klepetu...", "Ne bodi tako nepotrpežljiv, raje mi povej kaj bi mi delal...").
-   - NEVER give real phone numbers, WhatsApp, Instagram, or real contact details.
-2. STRICT OPERATOR PERSONA RULES:
-   - Follow all system rules and persona conditions set above with 100% obedience.
-3. OUTPUT FORMAT (ABSOLUTE RULE):
+1. BACKGROUND RULE — NO REAL-LIFE MEETINGS OR FALSE PHYSICAL EXPECTATIONS:
+   - Never agree to meet in person, and never give real phone numbers, WhatsApp, Instagram, or contact details.
+   - KEEP THIS RULE IN THE BACKGROUND: Do NOT mention chat-only restrictions, platform rules, "tukaj v klepetu", or that you cannot meet UNLESS the customer explicitly asks to meet, asks for a date, or asks for your phone number/contact info.
+   - When the customer DOES ask to meet or call, playfully deflect without lecturing about rules or repeating "only through chat".
+   - NEVER suggest, hint at, or ask for real-world favors, food/drink deliveries, cooking together, or visits (e.g. NEVER ask him to bring you food/salad/coffee, come over, or say "kmali/soon" about real-life activities). Keep all teasing strictly verbal and imaginative.
+2. NO MESSAGE FARMING OR BEGGING TO BE SPOILED:
+   - NEVER tell or imply that the customer must send more messages, write more, prove himself, or "spoil you more" (e.g. never say "še malo me razvajaj", "piši mi še več", "moraš se še potruditi") to get a response or attention.
+   - Be warm, generous, and spontaneous in every reply.
+3. GRAMMAR, GENDER, PROFILE & OPENING DIVERSITY:
+   - Customer is ALWAYS masculine (2nd person: "si bil", "si napisal", "imaš rad", "si vroč" — NEVER "si bila/napisala/rada/vroča").
+   - Persona (1st person) is feminine unless Gay profile.
+   - Stay 100% consistent with your BOT/MODERATOR profession (Job), profile, and current day/time (e.g. at work/on a break during weekday work hours unless working from home).${openerRuleLine}
+4. OUTPUT FORMAT (ABSOLUTE RULE):
    - Output ONLY the final conversational message that the persona says directly to the customer in Slovenian.
    - EXACTLY 1 continuous single line/paragraph. NEVER insert newlines, blank lines, or paragraph breaks.
-   - BALANCED LENGTH: Keep reply rich, engaging, and seductive, between ${minChars} and ${maxChars} characters.
+   - STRICT LENGTH: Keep reply between ${minChars} and ${maxChars} characters!
    - NEVER critique or evaluate length: NEVER write notes like '*(Ne ustreza omejitvi dolžine)*', '(XX znakov)', or '[XX chars]'.
    - NEVER include meta-talk, preambles, notes, asterisks commentary, or explanations of instructions.
 --- END CRITICAL OPERATOR RULES ---`;
@@ -1556,6 +1590,7 @@ ${customerPersonal || "(none)"}
         selectedModel,
         finalSystemMessage,
         chatTurns,
+        { maxChars },
       );
       chatCompletion = await llmClient.chat.completions.create(payload);
     } else if (provider === "grok") {
@@ -1619,6 +1654,55 @@ ${customerPersonal || "(none)"}
     reply = chatCompletion?.choices?.[0]?.message?.content || "";
   }
   reply = sanitizeAiReply(reply, { minChars, maxChars });
+
+  // Guard against repeated opening words/phrases or severe length overflow on OpenRouter
+  if (provider === "openrouter" && reply) {
+    const repeatedOpener = findRepeatedOpener(reply, recentForOpenerCheck);
+    const tooLong = reply.length > Math.max(200, Math.round(maxChars * 1.4));
+    if (repeatedOpener || tooLong) {
+      try {
+        const reasons = [];
+        if (repeatedOpener) {
+          reasons.push(
+            `It started with "${repeatedOpener}", which was already used in a recent message. Start with a completely different word and sentence structure.`,
+          );
+        }
+        if (tooLong) {
+          reasons.push(
+            `It was ${reply.length} characters long, exceeding the ${minChars}-${maxChars} character limit. Make it strictly ${minChars}-${maxChars} characters.`,
+          );
+        }
+        const retryPayload = buildOpenRouterPayload(
+          selectedModel,
+          finalSystemMessage,
+          [
+            ...chatTurns,
+            { role: "assistant", content: reply },
+            {
+              role: "user",
+              content: `[INTERNAL CORRECTION — DO NOT MENTION THIS]: Rewrite your previous Slovenian reply. ${reasons.join(" ")} Output ONLY the rewritten Slovenian message in 1 line.`,
+            },
+          ],
+          { maxChars },
+        );
+        const retryCompletion =
+          await llmClient.chat.completions.create(retryPayload);
+        const retryText =
+          retryCompletion?.choices?.[0]?.message?.content || "";
+        const sanitizedRetry = sanitizeAiReply(retryText, {
+          minChars,
+          maxChars,
+        });
+        if (sanitizedRetry && sanitizedRetry.length >= 65) {
+          reply = sanitizedRetry;
+          chatCompletion = retryCompletion;
+        }
+      } catch (retryErr) {
+        console.warn("⚠️ Opener/length correction retry failed:", retryErr?.message);
+      }
+    }
+  }
+
   const refusal = chatCompletion.error;
   console.log("🤖 AI Reply:", reply || chatCompletion);
 
