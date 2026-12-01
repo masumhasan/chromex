@@ -214,8 +214,10 @@ export function buildNewInformationDirective() {
 
 export function buildSlovenianQualityPrompt() {
   return `--- SLOVENIAN LANGUAGE & QUALITY GUIDELINES (STRICT NATIVE SLOVENIAN) ---
-1. SLOVENIAN GRAMMAR & IDIOM ACCURACY:
-   - When expressing pampering/spoiling, use the correct verb form "razvajaš" (never incorrect "razvadaš"). Do NOT force this word into messages where it does not fit naturally.
+1. SLOVENIAN GRAMMAR, SPELLING & IDIOM ACCURACY:
+   - Write 100% natural, grammatically accurate native Slovenian with proper diacritics (č, š, ž), case endings (skloni), and verb conjugations. Double-check spelling before replying.
+   - Use proper dual (dvojina) when referring to the two of you: "midva", "sva", "nama", "naju" (NEVER plural "smo/nam/nas" for the two of you).
+   - NEVER use the broken form "razvadaš" and NEVER ask the customer to spoil you or send more messages.
    - "polepšaš dan in pobožaš dušo" (never "mehča dan").
    - "imaš rad / imaš raje" (e.g. "a imaš rad bolj kavice...?", never omit "imaš").
    - "na začetku" (never "prvega").
@@ -256,7 +258,9 @@ export function computeTimeContext({ botNow, latestMessageDate } = {}) {
     "sobota",
   ];
   const isValidNow = Number.isFinite(now.getTime());
-  const dayName = isValidNow ? days[now.getDay()] : "danes";
+  const dayIdx = isValidNow ? now.getDay() : 1;
+  const dayName = isValidNow ? days[dayIdx] : "danes";
+  const dayType = dayIdx === 0 || dayIdx === 6 ? "vikend" : "delavnik";
   const hours = isValidNow ? now.getHours() : 12;
   const mins = isValidNow ? String(now.getMinutes()).padStart(2, "0") : "00";
   const timeStr = `${hours}:${mins}`;
@@ -285,8 +289,8 @@ export function computeTimeContext({ botNow, latestMessageDate } = {}) {
   }
 
   return `--- ČASOVNI KONTEKST ---
-Čas: ${dayName}, ${daypart} (${timeStr}). Tok: ${gapInfo}.
-Pravilo: Čas omeni le, če je naravno (največ 1 stavek). Nikoli ne navajaj točne ure ali tehničnih žigov.
+Čas: ${dayName} (${dayType}), ${daypart} (${timeStr}). Tok: ${gapInfo}.
+Pravilo: Uskladi dejavnost/lokacijo s poklicem in časom (delavnik dopoldne = v službi/odmor, razen dela od doma). Brez točne ure.
 --- KONEC ČASOVNEGA KONTEKSTA ---`.trim();
 }
 
@@ -373,6 +377,53 @@ export function extractOpeningWords(messages) {
   return Array.from(words);
 }
 
+export function extractOpeningPhrases(messages) {
+  if (!Array.isArray(messages)) return [];
+  const phrases = new Set();
+  for (const msg of messages) {
+    const s = String(msg ?? "").trim();
+    const cleaned = s.replace(/^(?:You|Customer):\s*/i, "").trim();
+    const words = cleaned.match(/[\p{L}]+/gu);
+    if (words && words.length >= 2) {
+      phrases.add(`${words[0].toLowerCase()} ${words[1].toLowerCase()}`);
+    }
+    if (words && words.length >= 3) {
+      phrases.add(
+        `${words[0].toLowerCase()} ${words[1].toLowerCase()} ${words[2].toLowerCase()}`,
+      );
+    }
+  }
+  return Array.from(phrases);
+}
+
+export function findRepeatedOpener(reply, recentMessages) {
+  if (!reply || !Array.isArray(recentMessages) || !recentMessages.length) {
+    return null;
+  }
+  const replyWords = String(reply).trim().match(/[\p{L}]+/gu);
+  if (!replyWords || !replyWords.length) return null;
+
+  const firstWord = replyWords[0].toLowerCase();
+  const firstTwoWords =
+    replyWords.length >= 2
+      ? `${firstWord} ${replyWords[1].toLowerCase()}`
+      : null;
+
+  const recentOpeners = extractOpeningWords(recentMessages);
+  if (recentOpeners.includes(firstWord)) {
+    return replyWords[0];
+  }
+
+  if (firstTwoWords) {
+    const recentPhrases = extractOpeningPhrases(recentMessages);
+    if (recentPhrases.includes(firstTwoWords)) {
+      return `${replyWords[0]} ${replyWords[1]}`;
+    }
+  }
+
+  return null;
+}
+
 export function extractSmileys(messages) {
   if (!Array.isArray(messages)) return [];
   const smileys = new Set();
@@ -438,12 +489,16 @@ export function buildAntiRepetitionPrompt({
   }
 
   const openers = extractOpeningWords(combined);
+  const openingPhrases = extractOpeningPhrases(combined);
   const smileys = extractSmileys(combined);
   const keywords = extractRecentKeywords(combined);
 
   let dynamicRules = "";
   if (openers.length > 0) {
-    dynamicRules += `FORBIDDEN OPENING WORDS: [${openers.join(", ")}]. Never start with these words! `;
+    dynamicRules += `FORBIDDEN OPENING WORDS: [${openers.join(", ")}]. Never start your message or any sentence with these words! `;
+  }
+  if (openingPhrases.length > 0) {
+    dynamicRules += `FORBIDDEN OPENING PHRASES: [${openingPhrases.slice(0, 8).join(", ")}]. `;
   }
   if (smileys.length > 0) {
     dynamicRules += `Forbidden smileys: ${smileys.join(" ")}. `;
@@ -453,7 +508,7 @@ export function buildAntiRepetitionPrompt({
   }
 
   return `--- ANTI-REPETITION & DIVERSITY ---
-1. NO REPEATED OPENERS: Vary sentence starters (action verb, tease, observation). ${dynamicRules}
+1. NO REPEATED OPENERS: Vary sentence starters (action verb, tease, observation). Never start 2 sentences in the same reply with the same word, and never repeat the opening word or phrase of recent messages. ${dynamicRules}
 2. DIVERSE SENTENCE STRUCTURES: Mix short remarks, teasing questions, and sensual fragments.
 3. VOCABULARY: Use fresh synonyms, lively phrasing, and natural flow.
 4. SMILEYS: Max 1 (use 0 in 50% of replies). Never repeat the same smiley consecutively.

@@ -195,22 +195,40 @@ function showConnectionError(msg) {
 }
 
 function safeSendMessage(payload, onResponse) {
+  const isSuggestionOrAuto =
+    payload?.type === "getSuggestion" || payload?.type === "autoFill";
+
   if (!isExtensionValid()) {
-    showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+    if (isSuggestionOrAuto) {
+      showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+    }
     return;
   }
   try {
     chrome.runtime.sendMessage(payload, (response) => {
-      if (chrome.runtime?.lastError) {
-        const err = chrome.runtime.lastError.message || "Connection failed";
-        console.warn("⚠️ safeSendMessage lastError:", err);
-        showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+      const lastErr = chrome.runtime?.lastError?.message || "";
+      if (lastErr) {
+        // "message port closed before a response was received" is normal for fire-and-forget messages
+        if (lastErr.includes("message port closed")) {
+          return;
+        }
+        console.warn("⚠️ safeSendMessage lastError:", lastErr);
+        if (
+          isSuggestionOrAuto &&
+          (lastErr.includes("context invalidated") ||
+            lastErr.includes("Could not establish connection") ||
+            lastErr.includes("Receiving end does not exist"))
+        ) {
+          showConnectionError("The extension was updated or reloaded in chrome://extensions. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+        }
       } else if (onResponse && response) {
         onResponse(response);
       }
     });
   } catch {
-    showConnectionError("The extension disconnected. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+    if (isSuggestionOrAuto) {
+      showConnectionError("The extension disconnected. Please refresh this page (press F5 or Ctrl+F5) to reconnect.");
+    }
   }
 }
 
